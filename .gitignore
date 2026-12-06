@@ -1,0 +1,27 @@
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+!web/.env.example
+*.env
+
+# Solana keypairs & build artifacts
+.keys/
+**/.keys/
+*-keypair.json
+devnet-deployer.json
+program-keypair.json
+contracts/target/
+contracts/test-ledger/
+contracts/.anchor/
+
+# Node / Next.js
+node_modules/
+web/.next/
+web/out/
+web/next-env.d.ts
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+*.log
