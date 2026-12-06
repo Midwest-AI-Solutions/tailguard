@@ -327,9 +327,9 @@ async function tryLlmSynthesis(
         },
         body: JSON.stringify({
           model,
-          max_tokens: 900,
+          max_tokens: 2500,
           system:
-            "You are a precise Solana DeFi risk forensics agent. Output raw valid JSON only with zero markdown fences. Never invent numbers not present in the tool evidence.",
+            "You are a precise Solana DeFi risk forensics agent. Output compact, raw valid JSON only with zero markdown fences. Keep each field concise (1-2 sentences). Never invent numbers not present in the tool evidence.",
           messages: [{ role: "user", content: prompt }],
         }),
       });
