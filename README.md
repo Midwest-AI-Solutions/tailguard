@@ -2,6 +2,11 @@
 
 Built for the **Superteam Earn × CoinGecko API "Long Tail" Hackathon on Solana** (*AI Agents with CoinGecko Data* track).
 
+* **Live Demo (AWS HTTPS):** https://sgdzql3axxd2ps73uul32z7kvy0nnrim.lambda-url.us-east-1.on.aws/
+* **GitHub Repo:** https://github.com/Midwest-AI-Solutions/tailguard
+* **Solana Devnet Program:** [`6hGuDyD1ZYrLBv4nVHPbMjVpDzm445DNsmtFd65ukUTQ`](https://solscan.io/account/6hGuDyD1ZYrLBv4nVHPbMjVpDzm445DNsmtFd65ukUTQ?cluster=devnet)
+* **Superteam Earn Profile:** https://superteam.fun/earn/t/richardpagan
+
 ## What TailGuard Solves
 
 Solana lending protocols, perpetual DEXs, and RWA vaults price collateral using **Chainlink Data Feeds**, yet depegs, bad debt, and manipulation almost always erupt first in **long-tail Solana DEX pools** or during **TradFi after-hours equity pauses**.
