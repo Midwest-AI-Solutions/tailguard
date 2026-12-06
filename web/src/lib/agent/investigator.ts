@@ -328,7 +328,6 @@ async function tryLlmSynthesis(
         body: JSON.stringify({
           model,
           max_tokens: 900,
-          temperature: 0.1,
           system:
             "You are a precise Solana DeFi risk forensics agent. Output raw valid JSON only with zero markdown fences. Never invent numbers not present in the tool evidence.",
           messages: [{ role: "user", content: prompt }],
