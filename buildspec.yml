@@ -1,0 +1,16 @@
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - echo Logging in to Amazon ECR...
+      - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY
+  build:
+    commands:
+      - echo Building TailGuard Docker image...
+      - docker build -t $ECR_REGISTRY/$ECR_REPO:latest ./web
+  post_build:
+    commands:
+      - echo Pushing TailGuard Docker image to ECR...
+      - docker push $ECR_REGISTRY/$ECR_REPO:latest
+      - echo Done!
