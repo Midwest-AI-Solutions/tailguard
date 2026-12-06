@@ -56,13 +56,22 @@ export async function GET() {
       ownerVerified: r.ownerVerified,
     }));
 
+    const hasAnthropic = Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+    const hasOpenAi = Boolean(
+      process.env.OPENAI_API_KEY?.trim() || process.env.OPENAI_OAUTH_TOKEN?.trim()
+    );
+
     return NextResponse.json({
       generatedAt: new Date().toISOString(),
       programId: TAILGUARD_PROGRAM_ID,
       coingeckoTier: getCoinGeckoTierInfo().tier,
-      llmConfigured: Boolean(
-        process.env.OPENAI_API_KEY?.trim() || process.env.OPENAI_OAUTH_TOKEN?.trim()
-      ),
+      llmConfigured: hasAnthropic || hasOpenAi,
+      llmProvider: hasAnthropic ? "anthropic" : hasOpenAi ? "openai" : "deterministic",
+      llmModel: hasAnthropic
+        ? process.env.ANTHROPIC_MODEL?.trim() || "claude-opus-5-5"
+        : hasOpenAi
+        ? process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini"
+        : "tailguard-forensic-v1",
       assessments,
       devnetFeeds: devnetMirrorSummary,
     });

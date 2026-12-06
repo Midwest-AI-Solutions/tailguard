@@ -48,7 +48,7 @@ export interface IncidentDossier {
   assetId: string;
   assetSymbol: string;
   chaosScenario: ChaosScenarioId;
-  reasoningMode: "openai-llm" | "grounded-deterministic";
+  reasoningMode: "anthropic-llm" | "openai-llm" | "grounded-deterministic";
   modelUsed: string;
   classification: RootCauseClassification;
   confidencePct: number;
@@ -233,26 +233,58 @@ function buildDeterministicVerdict(
   };
 }
 
-async function tryOpenAiSynthesis(
+function parseLlmVerdictJson(
+  rawText: string,
   assessment: AssetRiskAssessment,
-  trace: AgentToolTraceStep[],
   fallback: LlmVerdict
-): Promise<{ verdict: LlmVerdict; mode: "openai-llm" | "grounded-deterministic"; model: string }> {
-  const apiKey =
-    process.env.OPENAI_API_KEY?.trim() || process.env.OPENAI_OAUTH_TOKEN?.trim();
-  if (!apiKey) {
-    return {
-      verdict: fallback,
-      mode: "grounded-deterministic",
-      model: "tailguard-forensic-v1 (set OPENAI_API_KEY in .env.local for LLM)",
-    };
+): LlmVerdict {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  const jsonSlice = start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned;
+  const parsed = JSON.parse(jsonSlice) as Partial<LlmVerdict>;
+  const validTiers: RiskTier[] = ["NORMAL", "ELEVATED", "GUARDED", "PAUSED"];
+  let recTier: RiskTier =
+    parsed.recommendedTier && validTiers.includes(parsed.recommendedTier)
+      ? parsed.recommendedTier
+      : fallback.recommendedTier;
+
+  // Enforce mandatory on-chain safety floor
+  if (tierToNum(recTier) < tierToNum(assessment.mandatoryOnchainTier)) {
+    recTier = assessment.mandatoryOnchainTier;
   }
 
-  const baseUrl = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
-  const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  return {
+    classification: parsed.classification ?? fallback.classification,
+    confidencePct: Math.min(
+      99,
+      Math.max(50, Number(parsed.confidencePct ?? fallback.confidencePct))
+    ),
+    recommendedTier: recTier,
+    headline: parsed.headline || fallback.headline,
+    executiveSummary: parsed.executiveSummary || fallback.executiveSummary,
+    whyNotSimpleIfRule: parsed.whyNotSimpleIfRule || fallback.whyNotSimpleIfRule,
+    evidenceBullets:
+      Array.isArray(parsed.evidenceBullets) && parsed.evidenceBullets.length > 0
+        ? parsed.evidenceBullets.slice(0, 4)
+        : fallback.evidenceBullets,
+    recommendedActionPlan:
+      Array.isArray(parsed.recommendedActionPlan) && parsed.recommendedActionPlan.length > 0
+        ? parsed.recommendedActionPlan.slice(0, 4)
+        : fallback.recommendedActionPlan,
+  };
+}
 
-  const prompt = `You are TailGuard, an institutional Solana DeFi oracle & long-tail liquidity risk investigator.
-Analyze ONLY the grounded Chainlink + CoinGecko tool outputs below and return strict JSON matching:
+function buildSynthesisPrompt(
+  assessment: AssetRiskAssessment,
+  trace: AgentToolTraceStep[]
+): string {
+  return `You are TailGuard, an institutional Solana DeFi oracle & long-tail liquidity risk investigator.
+Analyze ONLY the grounded Chainlink + CoinGecko tool outputs below and return strict JSON (no markdown fences) matching:
 {
   "classification": "LIQUIDITY_DRAIN_DISLOCATION" | "ORACLE_MARKET_HOURS_STALE" | "SINGLE_POOL_SPOOF_NOISE" | "DEPEG_OR_WRAPPED_DRIFT" | "MACRO_VOLATILITY_SPIKE" | "HEALTHY_NOMINAL",
   "confidencePct": number (50-99),
@@ -268,84 +300,114 @@ CRITICAL SAFETY INVARIANT: recommendedTier MUST NOT be lower than mandatoryOncha
 Asset: ${assessment.asset.symbol} (${assessment.asset.name}, category=${assessment.asset.category}, marketHoursOnly=${Boolean(assessment.asset.marketHoursOnly)})
 Tool Evidence:
 ${JSON.stringify(trace, null, 2)}`;
+}
 
-  try {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.15,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are a precise DeFi risk forensics agent. Output valid JSON only. Never invent numbers not present in tool evidence.",
-          },
-          { role: "user", content: prompt },
-        ],
-      }),
-    });
+async function tryLlmSynthesis(
+  assessment: AssetRiskAssessment,
+  trace: AgentToolTraceStep[],
+  fallback: LlmVerdict
+): Promise<{
+  verdict: LlmVerdict;
+  mode: "anthropic-llm" | "openai-llm" | "grounded-deterministic";
+  model: string;
+}> {
+  const prompt = buildSynthesisPrompt(assessment, trace);
 
-    if (!res.ok) {
-      return {
-        verdict: fallback,
-        mode: "grounded-deterministic",
-        model: `fallback (OpenAI HTTP ${res.status})`,
-      };
+  // 1. Primary: Anthropic Claude Messages API (e.g. claude-opus-5-5)
+  const anthropicKey = process.env.ANTHROPIC_API_KEY?.trim();
+  if (anthropicKey) {
+    const model = process.env.ANTHROPIC_MODEL?.trim() || "claude-opus-5-5";
+    try {
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": anthropicKey,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 900,
+          temperature: 0.1,
+          system:
+            "You are a precise Solana DeFi risk forensics agent. Output raw valid JSON only with zero markdown fences. Never invent numbers not present in the tool evidence.",
+          messages: [{ role: "user", content: prompt }],
+        }),
+      });
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          content?: Array<{ type?: string; text?: string }>;
+        };
+        const textBlock = json.content?.find((c) => c.type === "text")?.text;
+        if (textBlock) {
+          return {
+            verdict: parseLlmVerdictJson(textBlock, assessment, fallback),
+            mode: "anthropic-llm",
+            model,
+          };
+        }
+      }
+    } catch {
+      // Fall through cleanly to OpenAI or grounded deterministic reasoner
     }
-
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const content = json.choices?.[0]?.message?.content;
-    if (!content) {
-      return { verdict: fallback, mode: "grounded-deterministic", model: "fallback (empty)" };
-    }
-
-    const parsed = JSON.parse(content) as Partial<LlmVerdict>;
-    const validTiers: RiskTier[] = ["NORMAL", "ELEVATED", "GUARDED", "PAUSED"];
-    let recTier: RiskTier =
-      parsed.recommendedTier && validTiers.includes(parsed.recommendedTier)
-        ? parsed.recommendedTier
-        : fallback.recommendedTier;
-
-    // Enforce mandatory on-chain safety floor
-    if (tierToNum(recTier) < tierToNum(assessment.mandatoryOnchainTier)) {
-      recTier = assessment.mandatoryOnchainTier;
-    }
-
-    return {
-      verdict: {
-        classification: parsed.classification ?? fallback.classification,
-        confidencePct: Math.min(99, Math.max(50, Number(parsed.confidencePct ?? fallback.confidencePct))),
-        recommendedTier: recTier,
-        headline: parsed.headline || fallback.headline,
-        executiveSummary: parsed.executiveSummary || fallback.executiveSummary,
-        whyNotSimpleIfRule: parsed.whyNotSimpleIfRule || fallback.whyNotSimpleIfRule,
-        evidenceBullets:
-          Array.isArray(parsed.evidenceBullets) && parsed.evidenceBullets.length > 0
-            ? parsed.evidenceBullets.slice(0, 4)
-            : fallback.evidenceBullets,
-        recommendedActionPlan:
-          Array.isArray(parsed.recommendedActionPlan) && parsed.recommendedActionPlan.length > 0
-            ? parsed.recommendedActionPlan.slice(0, 4)
-            : fallback.recommendedActionPlan,
-      },
-      mode: "openai-llm",
-      model,
-    };
-  } catch {
-    return {
-      verdict: fallback,
-      mode: "grounded-deterministic",
-      model: "fallback (network)",
-    };
   }
+
+  // 2. Secondary: OpenAI / OpenAI-compatible API
+  const openaiKey =
+    process.env.OPENAI_API_KEY?.trim() || process.env.OPENAI_OAUTH_TOKEN?.trim();
+  if (openaiKey) {
+    const baseUrl = (process.env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(
+      /\/$/,
+      ""
+    );
+    const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+
+    try {
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${openaiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.15,
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "system",
+              content:
+                "You are a precise DeFi risk forensics agent. Output valid JSON only. Never invent numbers not present in tool evidence.",
+            },
+            { role: "user", content: prompt },
+          ],
+        }),
+      });
+
+      if (res.ok) {
+        const json = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const content = json.choices?.[0]?.message?.content;
+        if (content) {
+          return {
+            verdict: parseLlmVerdictJson(content, assessment, fallback),
+            mode: "openai-llm",
+            model,
+          };
+        }
+      }
+    } catch {
+      // Fall through to grounded deterministic reasoner
+    }
+  }
+
+  return {
+    verdict: fallback,
+    mode: "grounded-deterministic",
+    model: "tailguard-forensic-v1",
+  };
 }
 
 export async function runIncidentInvestigation(
@@ -519,7 +581,7 @@ export async function runIncidentInvestigation(
   });
 
   const deterministic = buildDeterministicVerdict(assessment, ohlcVolatilityPct, mintAudit);
-  const { verdict, mode, model } = await tryOpenAiSynthesis(assessment, trace, deterministic);
+  const { verdict, mode, model } = await tryLlmSynthesis(assessment, trace, deterministic);
 
   const recommendedLtvBps =
     verdict.recommendedTier === "PAUSED"

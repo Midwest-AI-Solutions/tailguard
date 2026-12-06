@@ -45,6 +45,8 @@ interface SentinelResponse {
   programId: string;
   coingeckoTier: string;
   llmConfigured: boolean;
+  llmProvider?: "anthropic" | "openai" | "deterministic";
+  llmModel?: string;
   assessments: AssetRiskAssessment[];
   devnetFeeds: DevnetFeedSummary[];
 }
@@ -305,7 +307,11 @@ export default function TailGuardDashboard() {
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 font-mono text-[11px] text-slate-300">
               <Cpu className="h-3 w-3 text-emerald-400" />
-              {sentinel?.llmConfigured ? "OpenAI Agent" : "Grounded Forensic Mode"}
+              {sentinel?.llmProvider === "anthropic"
+                ? `Claude (${sentinel.llmModel ?? "claude-opus-5-5"})`
+                : sentinel?.llmConfigured
+                ? `LLM (${sentinel.llmModel ?? "openai"})`
+                : "Grounded Forensic Mode"}
             </span>
             <button
               onClick={() => void fetchSentinel()}
